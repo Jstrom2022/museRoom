@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import io.github.muserooms.muse.protocol.Command
 import io.github.muserooms.muse.protocol.CommandFailure
 import io.github.muserooms.muse.protocol.JsonType
@@ -137,7 +138,7 @@ class AndroidSoundPlayer : SoundPlayer, Closeable {
                     if (muted) throw CommandFailure("muted", "Sound is muted")
                     beforeStart()
                     player.start()
-                    main.postDelayed({ release(playback) }, player, limitMs.toLong())
+                    main.postAtTime({ release(playback) }, player, SystemClock.uptimeMillis() + limitMs.toLong())
                     duration
                 }
             } catch (e: Exception) {

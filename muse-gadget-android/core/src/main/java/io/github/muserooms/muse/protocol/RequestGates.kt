@@ -44,7 +44,10 @@ class WakeGate(
         next = plannedNext
         if (vm !in holds && holds.size >= 64) {
             val current = now()
-            holds.entries.removeIf { it.value.until <= current }
+            val it = holds.entries.iterator()
+            while (it.hasNext()) {
+                if (it.next().value.until <= current) it.remove()
+            }
         }
         val hold = holds.getOrPut(vm) { Hold() }
         hold.until = 0L

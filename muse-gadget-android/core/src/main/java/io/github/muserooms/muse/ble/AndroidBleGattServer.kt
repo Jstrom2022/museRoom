@@ -122,8 +122,8 @@ class AndroidBlePairingServer(
 ) : BleSetupTransport {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-    private val adapter: BluetoothAdapter? = btManager.adapter
+    private val btManager: BluetoothManager? = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val adapter: BluetoothAdapter? = btManager?.adapter
     private var advertiser: BluetoothLeAdvertiser? = null
     private var gattServer: BluetoothGattServer? = null
     private var txCharacteristic: BluetoothGattCharacteristic? = null
@@ -228,6 +228,7 @@ class AndroidBlePairingServer(
 
     private fun startServer(timeoutSeconds: Int, force: Boolean): GadgetIdentity {
         val (identity, sdkToken, expectedId) = store.preparePairing(force)
+        val mgr = btManager ?: throw IllegalStateException("Bluetoothサービスが見つかりません")
         val bt = adapter ?: throw IllegalStateException("Bluetoothアダプターが見つかりません")
         check(bt.isEnabled) { "Bluetooth must be enabled before pairing" }
         val adv = bt.bluetoothLeAdvertiser
@@ -265,7 +266,7 @@ class AndroidBlePairingServer(
         controller = ctrl
 
         val gattCallback = object : BluetoothGattServerCallback() {
-            override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
                 mainHandler.post {
                     if (stopped.get()) return@post
                     if (status != BluetoothGatt.GATT_SUCCESS) {
@@ -280,92 +281,96 @@ class AndroidBlePairingServer(
                 }
             }
 
-            override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    if (activeDevice != null && activeDevice != device) {
-                        gattServer?.cancelConnection(device)
-                        return
-                    }
-                    activeDevice = device
-                    negotiatedMtu = BleFraming.DEFAULT_ATT_MTU
-                    onStatusUpdate("スマホがBLE接続しました。認証を開始しています...")
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    if (activeDevice?.address == device.address) {
-                        activeDevice = null
-                        lastTxValue = ByteArray(0)
-                        notifying = false
+            override fun onConnectionStateChange(device: BluetoothDevice?, status: Int, newState: Int) {
+                if (device == null) return
+                try {
+                    if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        if (activeDevice != null && activeDevice?.address != device.address) {
+                            gattServer?.cancelConnection(device)
+                            return
+                        }
+                        activeDevice = device
                         negotiatedMtu = BleFraming.DEFAULT_ATT_MTU
-                        ctrl.onDisconnect()
+                        onStatusUpdate("スマホがBLE接続しました。認証を開始しています...")
+                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        if (activeDevice?.address == device.address) {
+                            activeDevice = null
+                            lastTxValue = ByteArray(0)
+                            notifying = false
+                            negotiatedMtu = BleFraming.DEFAULT_ATT_MTU
+                            ctrl.onDisconnect()
+                        }
                     }
+                } catch (_: Exception) {
                 }
             }
 
-            override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-                if (device == activeDevice) negotiatedMtu = mtu
+            override fun onMtuChanged(device: BluetoothDevice?, mtu: Int) {
+                if (device != null && device.address == activeDevice?.address) negotiatedMtu = mtu
             }
 
             override fun onCharacteristicReadRequest(
-                device: BluetoothDevice,
+                device: BluetoothDevice?,
                 requestId: Int,
                 offset: Int,
-                characteristic: BluetoothGattCharacteristic,
+                characteristic: BluetoothGattCharacteristic?,
             ) {
-                if (device != activeDevice) return
+                if (device == null || device.address != activeDevice?.address) return
                 val v = lastTxValue
-                val slice = if (offset < v.size) v.copyOfRange(offset, v.size) else ByteArray(0)
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                val slice = if (offset in 0 until v.size) v.copyOfRange(offset, v.size) else ByteArray(0)
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice) }
             }
 
             override fun onCharacteristicWriteRequest(
-                device: BluetoothDevice,
+                device: BluetoothDevice?,
                 requestId: Int,
-                characteristic: BluetoothGattCharacteristic,
+                characteristic: BluetoothGattCharacteristic?,
                 preparedWrite: Boolean,
                 responseNeeded: Boolean,
                 offset: Int,
                 value: ByteArray?,
             ) {
-                if (device != activeDevice) return
+                if (device == null || device.address != activeDevice?.address) return
                 if (responseNeeded) {
-                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null) }
                 }
-                if (characteristic.uuid == UUID.fromString(BleSetupController.RX_UUID) && value != null) {
+                if (characteristic?.uuid == UUID.fromString(BleSetupController.RX_UUID) && value != null) {
                     ctrl.onWrite(value)
                 }
             }
 
             override fun onDescriptorReadRequest(
-                device: BluetoothDevice,
+                device: BluetoothDevice?,
                 requestId: Int,
                 offset: Int,
-                descriptor: BluetoothGattDescriptor,
+                descriptor: BluetoothGattDescriptor?,
             ) {
-                if (device != activeDevice) return
+                if (device == null || device.address != activeDevice?.address) return
                 val bytes = if (notifying) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                 else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, bytes)
+                runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, bytes) }
             }
 
             override fun onDescriptorWriteRequest(
-                device: BluetoothDevice,
+                device: BluetoothDevice?,
                 requestId: Int,
-                descriptor: BluetoothGattDescriptor,
+                descriptor: BluetoothGattDescriptor?,
                 preparedWrite: Boolean,
                 responseNeeded: Boolean,
                 offset: Int,
                 value: ByteArray?,
             ) {
-                if (device != activeDevice) return
-                if (descriptor.uuid == UUID.fromString(BleSetupController.CCCD_UUID)) {
+                if (device == null || device.address != activeDevice?.address) return
+                if (descriptor?.uuid == UUID.fromString(BleSetupController.CCCD_UUID)) {
                     notifying = value != null && value.isNotEmpty() && value[0].toInt() != 0
                 }
                 if (responseNeeded) {
-                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null) }
                 }
             }
         }
 
-        val srv = btManager.openGattServer(context, gattCallback)
+        val srv = mgr.openGattServer(context, gattCallback)
             ?: throw IllegalStateException("GATTサーバーの起動に失敗しました")
         gattServer = srv
 

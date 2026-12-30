@@ -82,7 +82,7 @@ internal class WavPcmReader(input: InputStream) {
 
     private fun readHeader(): Long {
         fun id() = ByteArray(4).also(reader::readFully).decodeToString()
-        fun size() = Integer.toUnsignedLong(Integer.reverseBytes(reader.readInt()))
+        fun size() = Integer.reverseBytes(reader.readInt()).toLong() and 0xFFFFFFFFL
         require(id() == "RIFF") { "Expected RIFF input" }
         riffRemaining = size() - 4
         require(id() == "WAVE") { "Invalid WAV" }

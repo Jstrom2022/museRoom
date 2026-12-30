@@ -129,9 +129,19 @@ jobs:
               print(f"OK {path}: API={api}, undefs={len(undefs)}")
           PY
 
-      - name: Run muse-gadget-android unit tests
+      - name: Run muse-gadget-android unit tests and API 23 lint
         working-directory: muse-gadget-android
-        run: ./gradlew --no-daemon testDebugUnitTest
+        run: |
+          if ! ./gradlew --no-daemon testDebugUnitTest :core:lintDebug :media-rtc:lintDebug :wakeword:lintDebug; then
+            for r in core media-rtc wakeword; do
+              report="$r/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt"
+              if [ -f "$report" ]; then
+                echo "=== LINT REPORT: $r ==="
+                cat "$report"
+              fi
+            done
+            exit 1
+          fi
 
       - name: Test, lint and build MuseRooms Android 6.0 APKs
         working-directory: android

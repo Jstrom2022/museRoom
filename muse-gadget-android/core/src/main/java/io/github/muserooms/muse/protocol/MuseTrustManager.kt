@@ -60,10 +60,16 @@ internal class MuseTrustManager(
     private val platform = X509TrustManagerExtensions(system)
 
     override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-        checkServerTrusted(chain, authType, null)
+        system.checkServerTrusted(chain, authType)
+        checkMuseChain(chain.toList())
     }
 
     // Android also invokes this overload by reflection. Inspect the built path including the local anchor.
     fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, host: String?): List<X509Certificate> =
-        platform.checkServerTrusted(chain, authType, host).also { checkMuseChain(it) }
+        if (host == null) {
+            system.checkServerTrusted(chain, authType)
+            chain.toList().also { checkMuseChain(it) }
+        } else {
+            platform.checkServerTrusted(chain, authType, host).also { checkMuseChain(it) }
+        }
 }

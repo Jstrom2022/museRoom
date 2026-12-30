@@ -971,21 +971,15 @@ When you enter MuseRooms, and whenever its version above changes, read each guid
         val st = store ?: return
         stopBlePairing()
 
-        val server = AndroidBlePairingServer(
-            context = ctx,
-            store = st,
-            onStatusUpdate = { msg ->
-                _state.update { it.copy(pairingStatusText = msg) }
-            },
-            onProvisionCommitted = {
-                handleProvisionCommitted()
-            },
-            onPairedSuccess = { saved ->
-                handlePairingCompleted(expectedOwnerKey = saved.pairingId)
-            },
-            onClosed = ::handleBleServerClosed,
-        )
         try {
+            val server = AndroidBlePairingServer(
+                context = ctx,
+                store = st,
+                onStatusUpdate = { msg -> _state.update { it.copy(pairingStatusText = msg) } },
+                onProvisionCommitted = ::handleProvisionCommitted,
+                onPairedSuccess = { saved -> handlePairingCompleted(expectedOwnerKey = saved.pairingId) },
+                onClosed = ::handleBleServerClosed,
+            )
             val ident: GadgetIdentity = server.start(timeoutSec, force = force)
             bleServer = server
             _state.update {
@@ -1005,7 +999,10 @@ When you enter MuseRooms, and whenever its version above changes, read each guid
                     _state.update { s -> if (s.pairingWindowOpen) s.copy(pairingRemainingSec = rem) else s }
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "BLE pairing start failed", e)
             _state.update {
                 it.copy(
                     pairingWindowOpen = false,

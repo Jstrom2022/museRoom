@@ -9,20 +9,24 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.nio.ByteBuffer
-import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
+import java.security.spec.ECFieldFp
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPrivateKeySpec
 import java.security.spec.ECPublicKeySpec
+import java.security.spec.EllipticCurve
 import java.util.concurrent.Executors
 import java.util.concurrent.locks.ReentrantLock
+import java.util.logging.Level
+import java.util.logging.Logger
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.spec.GCMParameterSpec
@@ -142,9 +146,24 @@ object PairingV5 {
     internal const val MAX_CIPHERTEXT_B64_CHARS = 16384
     private val B64URL_RE = Regex("^[A-Za-z0-9_-]+$")
     private val DECIMAL_RE = Regex("^[0-9]+$")
-    private val p256 = AlgorithmParameters.getInstance("EC").apply {
-        init(ECGenParameterSpec("secp256r1"))
-    }.getParameterSpec(ECParameterSpec::class.java)
+    private val p256: ECParameterSpec by lazy {
+        // Android < 26 does not provide AlgorithmParameters("EC"). Derive the platform's own
+        // secp256r1 ECParameterSpec from KeyPairGenerator("EC") so KeyFactory/KeyAgreement receive
+        // native curve parameters, falling back to BouncyCastle's secp256r1 definition.
+        runCatching {
+            val kpg = KeyPairGenerator.getInstance("EC")
+            kpg.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
+            (kpg.generateKeyPair().public as ECPublicKey).params
+        }.getOrElse { bcP256Spec() }
+    }
+
+    private fun bcP256Spec(): ECParameterSpec {
+        val spec = ECNamedCurveTable.getParameterSpec("secp256r1")
+        val field = ECFieldFp(spec.curve.field.characteristic)
+        val curve = EllipticCurve(field, spec.curve.a.toBigInteger(), spec.curve.b.toBigInteger())
+        val g = ECPoint(spec.g.affineXCoord.toBigInteger(), spec.g.affineYCoord.toBigInteger())
+        return ECParameterSpec(curve, g, spec.n, spec.h.toInt())
+    }
 
     fun b64UrlEncode(data: ByteArray): String =
         Base64Compat.encodeUrlNoPadding(data)
@@ -269,7 +288,7 @@ object PairingV5 {
 
     fun recordAad(sessionIdB64: String, direction: Int, counter: Long): ByteArray {
         val arrow = if (direction == DIRECTION_TO_DEVICE) "m2d" else "d2m"
-        val unsignedStr = java.lang.Long.toUnsignedString(counter)
+        val unsignedStr = counter.toULong().toString()
         return "$RECORD_LABEL|$sessionIdB64|$arrow|$unsignedStr".toByteArray(Charsets.UTF_8)
     }
 
@@ -292,9 +311,21 @@ object PairingV5 {
     }
 
     fun generateP256KeyPair(): KeyPair {
-        val kpg = KeyPairGenerator.getInstance("EC")
-        kpg.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
-        return kpg.generateKeyPair()
+        val rng = SecureRandom()
+        return runCatching {
+            val kpg = KeyPairGenerator.getInstance("EC")
+            kpg.initialize(ECGenParameterSpec("secp256r1"), rng)
+            kpg.generateKeyPair()
+        }.getOrElse {
+            val n = ECNamedCurveTable.getParameterSpec("secp256r1").n
+            val scalar = ByteArray(32)
+            while (true) {
+                rng.nextBytes(scalar)
+                val d = BigInteger(1, scalar)
+                if (d >= BigInteger.ONE && d < n) return@getOrElse keyPairFromScalar(scalar)
+            }
+            error("unreachable")
+        }
     }
 
     fun keyPairFromScalar(scalar32: ByteArray): KeyPair {
@@ -314,7 +345,7 @@ object PairingV5 {
         return byteArrayOf(0x04) + x + y
     }
 
-    fun decodeUncompressedP256PublicKey(uncompressed65: ByteArray): java.security.PublicKey {
+    internal fun decodeP256Point(uncompressed65: ByteArray): org.bouncycastle.math.ec.ECPoint {
         if (uncompressed65.size != P256_POINT_BYTES || uncompressed65[0] != 0x04.toByte()) {
             throw IllegalArgumentException("Invalid uncompressed P-256 point")
         }
@@ -323,18 +354,35 @@ object PairingV5 {
         if (point.isInfinity || !point.isValid) {
             throw IllegalArgumentException("Invalid P-256 curve point")
         }
+        return point
+    }
+
+    fun decodeUncompressedP256PublicKey(uncompressed65: ByteArray): java.security.PublicKey {
+        val point = decodeP256Point(uncompressed65)
         val kf = KeyFactory.getInstance("EC")
         val coordinates = ECPoint(point.affineXCoord.toBigInteger(), point.affineYCoord.toBigInteger())
         return kf.generatePublic(ECPublicKeySpec(coordinates, p256))
     }
 
+    internal fun computeP256EcdhSoftware(privateScalar: BigInteger, peerUncompressed65: ByteArray): ByteArray {
+        val shared = decodeP256Point(peerUncompressed65).multiply(privateScalar).normalize()
+        if (shared.isInfinity) throw IllegalArgumentException("Invalid P-256 ECDH shared point")
+        return toFixed32(shared.affineXCoord.toBigInteger())
+    }
+
     fun computeP256Ecdh(privateKey: java.security.PrivateKey, peerUncompressed65: ByteArray): ByteArray {
-        val peerPub = decodeUncompressedP256PublicKey(peerUncompressed65)
-        val ka = KeyAgreement.getInstance("ECDH")
-        ka.init(privateKey)
-        ka.doPhase(peerPub, true)
-        val secret = ka.generateSecret()
-        return if (secret.size == 32) secret else toFixed32(BigInteger(1, secret))
+        decodeP256Point(peerUncompressed65)
+        return runCatching {
+            val peerPub = decodeUncompressedP256PublicKey(peerUncompressed65)
+            val ka = KeyAgreement.getInstance("ECDH")
+            ka.init(privateKey)
+            ka.doPhase(peerPub, true)
+            val secret = ka.generateSecret()
+            if (secret.size == 32) secret else toFixed32(BigInteger(1, secret))
+        }.getOrElse { err ->
+            if (privateKey is ECPrivateKey) computeP256EcdhSoftware(privateKey.s, peerUncompressed65)
+            else throw err
+        }
     }
 
     private fun toFixed32(bi: BigInteger): ByteArray {
@@ -416,7 +464,7 @@ class PairingSession(
                 if (mobilePub.size != 65 || mobilePub[0] != 0x04.toByte() || mobileNonce.size != PairingV5.NONCE_BYTES) {
                     throw IllegalArgumentException("Invalid hello key material")
                 }
-                PairingV5.decodeUncompressedP256PublicKey(mobilePub)
+                PairingV5.decodeP256Point(mobilePub)
             } catch (_: Exception) {
                 resetLocked()
                 throw PairingException(PairingV5.ERROR_INVALID_HELLO)
@@ -553,7 +601,7 @@ class PairingSession(
         JSONObject().apply {
             put("type", "pairing_encrypted")
             put("session_id", sessionIdB64)
-            put("counter", java.lang.Long.toUnsignedString(counter))
+            put("counter", counter.toULong().toString())
             put("ciphertext", PairingV5.b64UrlEncode(ct))
             put("tag", PairingV5.b64UrlEncode(tag))
         }
@@ -695,7 +743,11 @@ class BleSetupController(
                     synchronized(connection) {
                         if (id == connectionId) handleMessage(complete, decrypted = false)
                     }
-                } catch (_: Exception) {
+                } catch (e: VirtualMachineError) {
+                    throw e
+                } catch (e: Throwable) {
+                    BLE_LOG.log(Level.WARNING, "BLE setup message failed", e)
+                    onStatusLog("BLE pairing error: ${e.message ?: e.javaClass.simpleName}")
                 }
             }
         }
@@ -892,6 +944,13 @@ class BleSetupController(
                 sendStatus("auth_ok", gen)
                 onStatusLog("ペアリング完了！")
                 onComplete()
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: Throwable) {
+                BLE_LOG.log(Level.WARNING, "BLE provisioning worker failed", e)
+                onStatusLog("設定に失敗しました。${e.message ?: e.javaClass.simpleName}")
+                runCatching { sendStatus("error_storage", gen) }
+                transport.disconnect(500L)
             } finally {
                 stateLock.withLock { provisioning = false }
             }
@@ -935,6 +994,7 @@ class BleSetupController(
     }
 
     companion object {
+        private val BLE_LOG = Logger.getLogger("MuseBleSetup")
         const val SERVICE_UUID = "7fdd3d1c-38ea-46cf-8b46-314ecf5f240c"
         const val RX_UUID = "4d593029-28a2-4a6e-a1f0-3c2d5e8f9b01"
         const val TX_UUID = "d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c"

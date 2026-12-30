@@ -240,7 +240,10 @@ object NoiseFraming {
                 require(frame.payload.size <= MAX_CHUNK_PAYLOAD) { "Noise frame payload too large" }
 
                 val now = clockMs()
-                pending.entries.removeIf { now - it.value.createdAtMs > ASSEMBLY_TTL_MS }
+                val it = pending.entries.iterator()
+                while (it.hasNext()) {
+                    if (now - it.next().value.createdAtMs > ASSEMBLY_TTL_MS) it.remove()
+                }
 
                 val totalInt = frame.totalChunks.toInt()
                 val idxInt = frame.chunkIndex.toInt()
