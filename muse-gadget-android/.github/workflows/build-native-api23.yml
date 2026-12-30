@@ -1,0 +1,109 @@
+name: Build Android API 23 Native Libraries
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android NDK target API level
+        required: false
+        default: '23'
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    name: Build libmuse_opus.so and libmuse_wakeword.so (API 23)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Checkout pinned upstream muse-gadget-sdk
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          cfg = json.load(open("upstream/muse-gadget-sdk.json", encoding="utf-8"))
+          dest = ".cache/muse-gadget-sdk"
+          subprocess.check_call(["git", "init", dest])
+          subprocess.check_call(["git", "-C", dest, "remote", "add", "origin", cfg["repo"]])
+          subprocess.check_call(["git", "-C", dest, "fetch", "--depth", "1", "origin", cfg["baselineCommit"]])
+          subprocess.check_call(["git", "-C", dest, "checkout", "FETCH_HEAD"])
+          PY
+
+      - name: Build Android libmuse_opus.so
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: python3 scripts/build_opus.py --android --api "${{ inputs.api_level || '23' }}"
+
+      - name: Build Android libmuse_wakeword.so
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: python3 scripts/build_wakeword.py --api "${{ inputs.api_level || '23' }}"
+
+      - name: Verify ELF target API and API 23 symbol compatibility
+        run: |
+          python3 - <<'PY'
+          import glob, struct, sys
+
+          forbidden = {"aligned_alloc", "getrandom", "memfd_create"}
+          libs = sorted(
+              glob.glob("media-rtc/src/main/jniLibs/*/*.so") +
+              glob.glob("wakeword/src/main/jniLibs/*/*.so")
+          )
+          assert len(libs) == 4, f"Expected 4 native libraries, found {libs}"
+          max_api = int("${{ inputs.api_level || '23' }}")
+          for path in libs:
+              data = open(path, "rb").read()
+              is64 = data[4] == 2
+              if is64:
+                  e_shoff, = struct.unpack_from("<Q", data, 40)
+                  e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+              else:
+                  e_shoff, = struct.unpack_from("<I", data, 32)
+                  e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 46)
+              secs = []
+              for i in range(e_shnum):
+                  off = e_shoff + i * e_shentsize
+                  if is64:
+                      vals = struct.unpack_from("<IIQQQQIIQQ", data, off)
+                      secs.append((vals[0], vals[4], vals[5]))
+                  else:
+                      vals = struct.unpack_from("<IIIIIIIIII", data, off)
+                      secs.append((vals[0], vals[4], vals[5]))
+              shstr = secs[e_shstrndx][1]
+              by_name = {}
+              for sh_name, sh_off, sh_size in secs:
+                  end = data.index(b"\x00", shstr + sh_name)
+                  by_name[data[shstr + sh_name:end].decode("ascii", "replace")] = (sh_off, sh_size)
+              assert not any("relr" in k for k in by_name), f"{path} has RELR section"
+              if ".note.android.ident" in by_name:
+                  off, size = by_name[".note.android.ident"]
+                  ns, ds, _ = struct.unpack_from("<III", data, off)
+                  api, = struct.unpack_from("<I", data, off + 12 + ((ns + 3) & ~3))
+                  assert api <= max_api, f"{path} targets API {api} > {max_api}"
+              else:
+                  api = None
+              ds_off, ds_size = by_name[".dynsym"]
+              str_off, _ = by_name[".dynstr"]
+              ent = 24 if is64 else 16
+              undefs = set()
+              for off in range(ds_off, ds_off + ds_size, ent):
+                  if is64:
+                      st_name, _, _, st_shndx, _, _ = struct.unpack_from("<IBBHQQ", data, off)
+                  else:
+                      st_name, _, _, _, _, st_shndx = struct.unpack_from("<IIIBBH", data, off)
+                  if st_shndx == 0 and st_name != 0:
+                      end = data.index(b"\x00", str_off + st_name)
+                      undefs.add(data[str_off + st_name:end].decode("ascii", "replace"))
+              bad = undefs & forbidden
+              assert not bad, f"{path} references post-API-23 symbols: {sorted(bad)}"
+              print(f"OK {path}: API={api}, undefs={len(undefs)}")
+          PY
+
+      - name: Upload API 23 native libraries
+        uses: actions/upload-artifact@v7
+        with:
+          name: muse-gadget-native-api23
+          path: |
+            media-rtc/src/main/jniLibs/*/*.so
+            wakeword/src/main/jniLibs/*/*.so

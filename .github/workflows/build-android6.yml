@@ -1,0 +1,160 @@
+name: Build MuseRooms Android 6.0
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android NDK target API level
+        required: false
+        default: '23'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android6-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  echo-tests:
+    name: Test echo kiosk & call scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Shellcheck scripts
+        working-directory: echo
+        run: shellcheck -S warning -s sh scripts/*.sh overlays/*/build.sh callaudio/build.sh
+      - name: Run Python test suites
+        working-directory: echo
+        run: |
+          python3 tests/test_setup.py sh
+          python3 tests/test_calls.py sh
+          python3 tests/test_calls_device.py
+
+  build-android6:
+    name: Build API 23 native libs, test, lint & package APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Checkout pinned upstream muse-gadget-sdk
+        working-directory: muse-gadget-android
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          cfg = json.load(open("upstream/muse-gadget-sdk.json", encoding="utf-8"))
+          dest = ".cache/muse-gadget-sdk"
+          subprocess.check_call(["git", "init", dest])
+          subprocess.check_call(["git", "-C", dest, "remote", "add", "origin", cfg["repo"]])
+          subprocess.check_call(["git", "-C", dest, "fetch", "--depth", "1", "origin", cfg["baselineCommit"]])
+          subprocess.check_call(["git", "-C", dest, "checkout", "FETCH_HEAD"])
+          PY
+
+      - name: Build Android API 23 libmuse_opus.so & libmuse_wakeword.so
+        working-directory: muse-gadget-android
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          api="${{ inputs.api_level || '23' }}"
+          python3 scripts/build_opus.py --android --api "$api"
+          python3 scripts/build_wakeword.py --api "$api"
+
+      - name: Verify ELF target API and API 23 symbol compatibility
+        working-directory: muse-gadget-android
+        run: |
+          python3 - <<'PY'
+          import glob, struct
+
+          forbidden = {"aligned_alloc", "getrandom", "memfd_create"}
+          libs = sorted(
+              glob.glob("media-rtc/src/main/jniLibs/*/*.so") +
+              glob.glob("wakeword/src/main/jniLibs/*/*.so")
+          )
+          assert len(libs) == 4, f"Expected 4 native libraries, found {libs}"
+          max_api = int("${{ inputs.api_level || '23' }}")
+          for path in libs:
+              data = open(path, "rb").read()
+              is64 = data[4] == 2
+              if is64:
+                  e_shoff, = struct.unpack_from("<Q", data, 40)
+                  e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+              else:
+                  e_shoff, = struct.unpack_from("<I", data, 32)
+                  e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 46)
+              secs = []
+              for i in range(e_shnum):
+                  off = e_shoff + i * e_shentsize
+                  if is64:
+                      vals = struct.unpack_from("<IIQQQQIIQQ", data, off)
+                      secs.append((vals[0], vals[4], vals[5]))
+                  else:
+                      vals = struct.unpack_from("<IIIIIIIIII", data, off)
+                      secs.append((vals[0], vals[4], vals[5]))
+              shstr = secs[e_shstrndx][1]
+              by_name = {}
+              for sh_name, sh_off, sh_size in secs:
+                  end = data.index(b"\x00", shstr + sh_name)
+                  by_name[data[shstr + sh_name:end].decode("ascii", "replace")] = (sh_off, sh_size)
+              assert not any("relr" in k for k in by_name), f"{path} has RELR section"
+              if ".note.android.ident" in by_name:
+                  off, size = by_name[".note.android.ident"]
+                  ns, ds, _ = struct.unpack_from("<III", data, off)
+                  api, = struct.unpack_from("<I", data, off + 12 + ((ns + 3) & ~3))
+                  assert api <= max_api, f"{path} targets API {api} > {max_api}"
+              else:
+                  api = None
+              ds_off, ds_size = by_name[".dynsym"]
+              str_off, _ = by_name[".dynstr"]
+              ent = 24 if is64 else 16
+              undefs = set()
+              for off in range(ds_off, ds_off + ds_size, ent):
+                  if is64:
+                      st_name, _, _, st_shndx, _, _ = struct.unpack_from("<IBBHQQ", data, off)
+                  else:
+                      st_name, _, _, _, _, st_shndx = struct.unpack_from("<IIIBBH", data, off)
+                  if st_shndx == 0 and st_name != 0:
+                      end = data.index(b"\x00", str_off + st_name)
+                      undefs.add(data[str_off + st_name:end].decode("ascii", "replace"))
+              bad = undefs & forbidden
+              assert not bad, f"{path} references post-API-23 symbols: {sorted(bad)}"
+              print(f"OK {path}: API={api}, undefs={len(undefs)}")
+          PY
+
+      - name: Run muse-gadget-android unit tests
+        working-directory: muse-gadget-android
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Test, lint and build MuseRooms Android 6.0 APKs
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon -PmuseGadgetSdkDir=../muse-gadget-android \
+            testDebugUnitTest lintDebug assembleDebug assembleRelease
+
+      - name: Prepare release bundle
+        run: |
+          mkdir -p dist/jniLibs/armeabi-v7a dist/jniLibs/arm64-v8a dist/scripts
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/muse-rooms-android6-debug.apk
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk dist/muse-rooms-android6-release-unsigned.apk
+          cp muse-gadget-android/media-rtc/src/main/jniLibs/armeabi-v7a/libmuse_opus.so dist/jniLibs/armeabi-v7a/
+          cp muse-gadget-android/media-rtc/src/main/jniLibs/arm64-v8a/libmuse_opus.so dist/jniLibs/arm64-v8a/
+          cp muse-gadget-android/wakeword/src/main/jniLibs/armeabi-v7a/libmuse_wakeword.so dist/jniLibs/armeabi-v7a/
+          cp muse-gadget-android/wakeword/src/main/jniLibs/arm64-v8a/libmuse_wakeword.so dist/jniLibs/arm64-v8a/
+          cp echo/scripts/setup-kiosk.sh echo/scripts/setup-kiosk.ps1 dist/scripts/
+          (cd dist && sha256sum muse-rooms-android6-*.apk > SHA256SUMS)
+          ls -lh dist dist/jniLibs/*
+
+      - name: Upload Android 6.0 build bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: muserooms-android6-bundle
+          path: dist/
+          retention-days: 30

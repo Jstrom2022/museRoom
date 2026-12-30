@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Workflows use major-version tags; their commits are pinned in
+  # .github/workflows/actions.lock, which Dependabot updates in the same PR.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    # The SDK's hashes in gradle/verification-metadata.xml are updated by hand (docs/ja/sdk.md).
+    ignore:
+      - dependency-name: "com.github.muserooms.muse-gadget-android:*"
+    groups:
+      gradle:
+        patterns: ["*"]

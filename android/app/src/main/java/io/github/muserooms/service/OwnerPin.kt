@@ -1,0 +1,116 @@
+package io.github.muserooms.service
+
+import android.content.Context
+import io.github.muserooms.muse.protocol.Base64Compat
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * The owner's PIN for the settings. Only a salted PBKDF2 hash is kept. After [FREE_TRIES] wrong
+ * PINs in a row each further try waits, starting at 30 s and doubling up to 15 minutes; the count
+ * and the wait survive a restart. ADB can clear the PIN (AdminCommandReceiver ACTION_RESET_PIN).
+ */
+internal class OwnerPin(private val store: Store, private val now: () -> Long = System::currentTimeMillis) {
+    interface Store {
+        fun string(key: String): String?
+        fun long(key: String): Long
+        fun put(key: String, value: String?)
+        fun put(key: String, value: Long)
+    }
+
+    sealed class Result {
+        data object Ok : Result()
+        data object Wrong : Result()
+        data class Wait(val ms: Long) : Result()
+    }
+
+    val isSet: Boolean get() = store.string(KEY_HASH) != null
+
+    fun set(pin: String) {
+        require(isValid(pin)) { "A PIN is 4 to 8 digits" }
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        store.put(KEY_HASH, "v1:$ITERATIONS:${Base64Compat.encodeToString(salt)}:${Base64Compat.encodeToString(hash(pin, salt, ITERATIONS))}")
+        resetTries()
+    }
+
+    fun clear() {
+        store.put(KEY_HASH, null)
+        resetTries()
+    }
+
+    /**
+     * How long the next try must wait, in ms; 0 when it may try now. Never more than [MAX_WAIT_MS], even
+     * when the clock was set back after the wrong tries.
+     */
+    fun waitMs(): Long = (store.long(KEY_UNTIL) - now()).coerceIn(0, MAX_WAIT_MS)
+
+    fun check(pin: String): Result {
+        val wait = waitMs()
+        if (wait > 0) return Result.Wait(wait)
+        val saved = store.string(KEY_HASH)?.split(':') ?: return Result.Wrong
+        val ok = saved.size == 4 && saved[0] == "v1" && runCatching {
+            MessageDigest.isEqual(Base64Compat.decode(saved[3]), hash(pin, Base64Compat.decode(saved[2]), saved[1].toInt()))
+        }.getOrDefault(false)
+        if (ok) {
+            resetTries()
+            return Result.Ok
+        }
+        val failures = store.long(KEY_FAILURES) + 1
+        store.put(KEY_FAILURES, failures)
+        if (failures >= FREE_TRIES) {
+            val ms = minOf(MAX_WAIT_MS, FIRST_WAIT_MS shl (failures - FREE_TRIES).toInt().coerceAtMost(10))
+            store.put(KEY_UNTIL, now() + ms)
+            return Result.Wait(ms)
+        }
+        return Result.Wrong
+    }
+
+    private fun resetTries() {
+        store.put(KEY_FAILURES, 0L)
+        store.put(KEY_UNTIL, 0L)
+    }
+
+    companion object {
+        const val FREE_TRIES = 5
+        const val FIRST_WAIT_MS = 30_000L
+        const val MAX_WAIT_MS = 15 * 60_000L
+        // This 32-bit device takes well under a second for this; a PIN has few values, so the wait
+        // between tries does most of the work.
+        private const val ITERATIONS = 20_000
+        private const val KEY_HASH = "pin"
+        private const val KEY_FAILURES = "pin_failures"
+        private const val KEY_UNTIL = "pin_wait_until"
+        private const val PREFS = "owner"
+
+        fun isValid(pin: String) = pin.length in 4..8 && pin.all { it in '0'..'9' }
+
+        // RFC 2898 PBKDF2-HMAC-SHA256 using HmacSHA256 (API 1+); PBKDF2WithHmacSHA256 is API 26+.
+        internal fun hash(pin: String, salt: ByteArray, iterations: Int): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(pin.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            }
+            val block = ByteArray(salt.size + 4)
+            System.arraycopy(salt, 0, block, 0, salt.size)
+            block[salt.size + 3] = 1
+            var u = mac.doFinal(block)
+            val out = u.copyOf()
+            repeat(iterations - 1) {
+                u = mac.doFinal(u)
+                for (i in out.indices) out[i] = (out[i].toInt() xor u[i].toInt()).toByte()
+            }
+            return out
+        }
+
+        fun of(context: Context): OwnerPin {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return OwnerPin(object : Store {
+                override fun string(key: String) = prefs.getString(key, null)
+                override fun long(key: String) = prefs.getLong(key, 0L)
+                override fun put(key: String, value: String?) { prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.commit() }
+                override fun put(key: String, value: Long) { prefs.edit().putLong(key, value).commit() }
+            })
+        }
+    }
+}

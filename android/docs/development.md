@@ -1,0 +1,106 @@
+# Development
+
+[日本語](ja/development.md)
+
+This page is for people who build or change MuseRooms themselves. If you only want to use it, install the release APK with the steps in [install.md](install.md). The working rules (commits, documents, care in a public repository) are in [AGENTS.md](../AGENTS.md).
+
+## Building
+
+You need Git, JDK 17 or later, and the Android SDK (`platforms;android-35`). Set `ANDROID_HOME`, or write `sdk.dir=<path>` in `local.properties`. The SDK's native libraries are taken prebuilt from JitPack, so you do not need the NDK.
+
+```sh
+git clone https://github.com/muserooms/android.git
+cd android
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+adb shell appops set io.github.muserooms SYSTEM_ALERT_WINDOW allow
+```
+
+To build the SDK from a local clone instead of JitPack, write `museGadgetSdkDir=../muse-gadget-android` in `local.properties`. See [sdk.md](sdk.md) for details.
+
+An APK you build yourself is signed with your own key. Its signature differs from the release APK, so neither can be installed over the other. To switch, see "Switch from an APK you built yourself" in [install.md](install.md).
+
+Meta's sounds (`res/raw/earcon_*.wav`) and the Muse logo (`res/drawable/ic_wave.png`, the mark on the screen) are in the repository. The app icon (`res/drawable-nodpi/ic_launcher_foreground.webp`) is made from a picture of Jolly that Muse made, and is listed there too. They are copyrighted works of Meta Platforms, Inc., not under the MIT License ([third-party-notices.md](third-party-notices.md)). `app/src/debug/` holds only local settings and is not committed.
+
+## Folders
+
+| Path | Contents |
+| --- | --- |
+| `app/src/main/java/io/github/muserooms/service/` | The resident service. Connection, calls, the wake word, device commands. A conversation with Muse is `Conversation.kt` (start, end, hanging up), `CallTalk.kt` (what goes on in between), `FreshSessions.kt` (connecting to the VM) and `ActiveCall.kt` (which one is on now); a call from Muse is `MuseRing.kt`. The connection to Muse is `MuseLink.kt` (the control link and the events of the SDK's service) and `NetworkReturn.kt` (connecting when the network comes back). Over it, `NoticeSender.kt` sends the scheduled notices, `AvatarRounds.kt` fetches the avatar and `UpdateNews.kt` tells Muse about an update. `ScreenRest.kt` is the screen at rest. `MuseRoomsRuntime.kt` connects these classes to each other: give a new job a class of its own instead of adding it there. A new feature for Muse is a `Feature` in `service/Features.kt`: what it loads, its commands, its guide and what it deletes when the owner unpairs. A new command from ADB goes into the `Admin…Commands.kt` file of its group |
+| `app/src/main/java/io/github/muserooms/ui/` | Screens. Standby, the room, widgets. The settings, the PIN pad and the cards that ask the owner are in `ui/settings/`; how texts, buttons and pills look is in `ui/Look.kt` |
+| `app/src/main/java/io/github/muserooms/ui/standby/` | The cards of the standby screen: the music card and its playlist, the widget card and its stack, and the phone's notifications. `MainActivity` builds them and tells them what the screen shows |
+| `app/src/main/java/io/github/muserooms/ui/call/` | Calls. The conversation with Muse (`CallScreen`), its window with the captions (`ConversationWindow`, which takes its words from the caller), the widget beside it, and the card for a call from the phone or from Muse. `MainActivity` builds them and passes on the state |
+| `app/src/main/java/io/github/muserooms/ui/room/` | The parts of the room behind the cards, which `ui/RoomView.kt` puts together: which clip plays (`SceneClips`), the player and its watchdog, how the scene fits the screen and slides sideways (`ScenePan`, `PanTouch`), the avatar's round frame, and the frame held while clips change |
+| `app/src/main/java/io/github/muserooms/ui/setup/` | The setup screens, and which of them an update added (`SetupProgress`) |
+| `app/src/main/java/io/github/muserooms/screen/` | Sizes and positions computed from the device's screen size. Also used for the sizes of things Muse makes |
+| `app/src/main/java/io/github/muserooms/kiosk/` | The kiosk (device owner policies), and installing a newer version of the app |
+| `app/src/main/java/io/github/muserooms/audio/` | Plays the sound effects, such as the connect and disconnect sounds |
+| `app/src/main/java/io/github/muserooms/voice/` | The owner's own wake word: recording it, recognizing it, and what follows a wake word |
+| `gradle/libs.versions.toml` | Dependency versions. The SDK is `museGadget` |
+| `.github/workflows/` | CI (`ci.yml`) and releases (`release.yml`). CI sends the coverage and the test results to [Codecov](https://codecov.io/gh/muserooms/android), signed in with OIDC, without a token in Secrets |
+| `docs/ja/` | Japanese documents |
+
+The device side (the kiosk setup script, the system overlays, and the scripts for a system app, WebView and the SDK token) is in [muserooms/echo](https://github.com/muserooms/echo). The program that trains the owner's own wake word is in [muserooms/wakeword](https://github.com/muserooms/wakeword).
+
+## Languages
+
+The app's display language follows the device's language. English (`res/values/strings.xml`) is the default, shown for every language without a translation. Japanese is in `res/values-ja/strings.xml`, Simplified Chinese in `res/values-zh-rCN/` and Traditional Chinese, in Taiwan's wording, in `res/values-zh-rTW/`.
+
+To add a language, copy `res/values/strings.xml` to `res/values-<language>/strings.xml`, leave out the entries marked `translatable="false"`, and translate the rest. The app language setting in Android 13 and later picks the new language up by itself.
+
+- Keep every text on the screen in the string files, not in the code. Build a sentence as one string with placeholders, not by joining parts.
+- Write placeholders with their number (`%1$s`) inside `<xliff:g id="…" example="…">`, so translators see what goes there and can change the order.
+- Use `<plurals>` for a text that counts something, with the quantities the language needs.
+- A phrase the screen tells people to say must be one the app understands: add the words of the language to `QuickIntent`, `QuickActions`, `EndWords`, `PhoneWords` and the answers of `OwnerAsk`, with tests.
+- Take dates and lists of words from Android's own formats for the language.
+
+`lintDebug` fails when a language lacks a text or its placeholders do not match, and CI runs it. Debug builds also have two pseudolocales, shown with `ACTION_PREVIEW_LOCALE`: `en-XA` (longer text) and `ar-XB` (right to left).
+
+## Connection to Muse
+
+`GadgetService` in [muserooms/muse-gadget-android](https://github.com/muserooms/muse-gadget-android) handles the connection to Muse. It is a fork that can be used on its own, matching the official SDK's behaviour and names. Where it differs from the official SDK is in [muse-sdk-gaps.md](muse-sdk-gaps.md), and the changes from the upstream repository are in [fork-changes.md](fork-changes.md).
+
+## Commands from ADB
+
+The app accepts broadcasts from ADB. It accepts them only from ADB (`com.android.shell`) and the system.
+
+```sh
+adb shell am broadcast -n io.github.muserooms/io.github.muserooms.service.AdminCommandReceiver -a <action>
+```
+
+| Action (after `io.github.muserooms.`) | What it does |
+| --- | --- |
+| `ACTION_SET_TOKEN`, `ACTION_START_PAIRING`, `ACTION_STOP_PAIRING` | Registering the SDK token and pairing (used by `set-sdk-token.*` in [muserooms/echo](https://github.com/muserooms/echo)) |
+| `ACTION_START_CALL`, `ACTION_HANGUP` | Start or end a conversation |
+| `ACTION_KIOSK_ON`, `ACTION_KIOSK_OFF`, `ACTION_KIOSK_REMOVE_OWNER` | The kiosk ([kiosk.md](kiosk.md)) |
+| `ACTION_RESET_PIN` | Clears the settings passcode |
+| `ACTION_CHECK_UPDATE` | Checks for a new version now. With `--ez install true`, also installs it if there is one (installing works in release builds only). Answers within 8 seconds; what takes longer goes on, and the log (`AppUpdater`) says how it ends |
+| `ACTION_PREVIEW_UI --es mode <name>` | Puts the screen into a sample state. `standby`, `clock` (fixed time), `conversation`, `video_call`, `now_playing`, `speaking`, `thinking`, `warning`, `phone_ringing`, `phone_talking`, `muse_calling` (sample calls), `setup1` to `setup4` and more. `reset` goes back |
+| `ACTION_PREVIEW_LOCALE --es locale en-US` | Debug builds only. Sets the app's display language apart from the device and restarts the app. An empty value goes back to the device's language |
+| `ACTION_MIC_TAP`, `ACTION_WAKE_TEST` | Debug builds only. Writes the last 8 seconds of audio given to the wake word detector to a WAV file. Runs the detector on a WAV file and returns the score |
+| `ACTION_BROWSER`, `ACTION_OPEN_MUSE` | Try browser actions without going through Muse (`ACTION_BROWSER` is debug builds only) |
+
+The README screenshots are taken with a sample time and content, using `clock`, `now_playing` and `conversation` of `ACTION_PREVIEW_UI`, and `ACTION_PREVIEW_LOCALE`.
+
+## Making a release
+
+GitHub Actions (`.github/workflows/release.yml`) makes releases. When you push a `vX.Y.Z` tag, it does the following.
+
+1. Checks that `versionName` in `app/build.gradle.kts` and the `## [X.Y.Z]` section of `CHANGELOG.md` match the tag.
+2. Runs the tests, builds the release APK, and signs it with the key in Secrets.
+3. Creates a GitHub Release with the APK and `SHA256SUMS` attached. Its description is the version's part of `docs/whats-new.md` in both languages, then that section of `CHANGELOG.md`.
+
+What the person making the release does:
+
+1. Raise `versionCode` by 1, and set `versionName` to the new version.
+2. Rename "Next version" in all four `whats-new.md` (「次のバージョン」 in `docs/ja/`, 「下一版本」 in `docs/zh-CN/`, 「下一個版本」 in `docs/zh-TW/`) to `X.Y.Z - YYYY-MM-DD`. The app, Muse and the release show these. Move the contents of `## [Unreleased]` in `CHANGELOG.md` to a dated `## [X.Y.Z] - YYYY-MM-DD` section.
+3. Commit and push, then push the tag.
+
+   ```sh
+   git tag -a vX.Y.Z -m "vX.Y.Z"
+   git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin main vX.Y.Z
+   ```
+
+The signing key is in the repository's Secrets: `RELEASE_KEYSTORE_BASE64` (the keystore, Base64-encoded) and `RELEASE_KEY_PASSWORD`. The build signs with the only key in that keystore. The key is never put in the repository. If the key is lost, the next release cannot be installed over the current one, so the person who manages it keeps it safe. The app's automatic update also installs only an APK signed with the same certificate. If the key changes, devices already out there stop getting updates by themselves.
+
+The repository where the app looks for new versions is `UPDATE_REPOSITORY` in `app/build.gradle.kts` (`muserooms/android`). Change it if you fork the app and ship it yourself.

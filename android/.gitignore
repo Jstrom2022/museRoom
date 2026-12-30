@@ -1,0 +1,18 @@
+/backups/
+/downloads/
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+
+/.cache/
+/.playwright-cli/
+/tools/interop/.venv/
+__pycache__/
+
+# Voice recordings and wake words trained from them are private.
+*.mrwake
+/voice-samples/
