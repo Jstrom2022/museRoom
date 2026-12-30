@@ -210,14 +210,35 @@ def build(abi: str, target: str, commit: str | None = None, api_level: int = 23)
 
         jobs: list[tuple[list[str], Path]] = []
 
+        compat_inc: list[str] = []
+        if api_level < 28:
+            # Android < 28 <stdlib.h> does not declare aligned_alloc, which upstream esp_heap_caps.h calls.
+            compat_h = obj_dir / "aligned_alloc_api23.h"
+            compat_h.write_text(
+                "#ifndef MUSE_API23_ALIGNED_ALLOC_H\n"
+                "#define MUSE_API23_ALIGNED_ALLOC_H\n"
+                "#include <stddef.h>\n"
+                "#if defined(__ANDROID__) && __ANDROID_API__ < 28\n"
+                "#ifdef __cplusplus\n"
+                "extern \"C\"\n"
+                "#endif\n"
+                "void *aligned_alloc(size_t alignment, size_t size);\n"
+                "#endif\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            compat_inc = ["-include", str(compat_h)]
+
         def add_job(compiler: str, src_path: Path, extra: list[str], is_cxx: bool = False) -> None:
             digest = hashlib.sha256(str(src_path).encode()).hexdigest()[:12]
             obj_path = obj_dir / f"{digest}-{src_path.name}.o"
             cmd = [compiler, *common_flags]
             if is_cxx:
                 cmd.extend(cxx_flags)
+                cmd.extend(compat_inc)
             elif src_path.suffix.lower() != ".s":
                 cmd.append("-std=c11")
+                cmd.extend(compat_inc)
             cmd.extend([*extra, "-c", str(src_path), "-o", str(obj_path)])
             jobs.append((cmd, obj_path))
 
