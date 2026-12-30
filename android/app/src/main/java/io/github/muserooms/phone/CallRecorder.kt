@@ -51,9 +51,15 @@ internal class CallRecorder(
     override fun close() { closed = true }
 
     private fun write(started: Long) {
-        if (Build.VERSION.SDK_INT < 30) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            writeApi30(started)
+        } else {
             throw UnsupportedOperationException("Call recording requires Android 11 (API 30) or later")
         }
+    }
+
+    @TargetApi(30)
+    private fun writeApi30(started: Long) {
         var part = 0
         while (part < MOST_PARTS && !(closed && blocks.isEmpty())) {
             val memory = Os.memfd_create("call", 0)

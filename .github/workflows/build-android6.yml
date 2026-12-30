@@ -136,8 +136,15 @@ jobs:
       - name: Test, lint and build MuseRooms Android 6.0 APKs
         working-directory: android
         run: |
-          ./gradlew --no-daemon -PmuseGadgetSdkDir=../muse-gadget-android \
-            testDebugUnitTest lintDebug assembleDebug assembleRelease
+          if ! ./gradlew --no-daemon -PmuseGadgetSdkDir=../muse-gadget-android \
+            testDebugUnitTest lintDebug assembleDebug assembleRelease; then
+            report="app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt"
+            if [ -f "$report" ]; then
+              echo "=== FULL LINT REPORT ==="
+              cat "$report"
+            fi
+            exit 1
+          fi
 
       - name: Prepare release bundle
         run: |

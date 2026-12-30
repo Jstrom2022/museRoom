@@ -5,6 +5,7 @@ import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -65,7 +66,7 @@ internal object MuseVoice {
         player = p
         p.setOnCompletionListener { finish(p, onEnd) }
         p.setOnErrorListener { _, _, _ -> finish(p, onEnd); true }
-        main.postDelayed({ finish(p, onEnd) }, p, limitMs.toLong())
+        main.postAtTime({ finish(p, onEnd) }, p, SystemClock.uptimeMillis() + limitMs.toLong())
         p.start()
         p.duration
     }

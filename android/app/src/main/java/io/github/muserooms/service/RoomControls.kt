@@ -315,7 +315,15 @@ object RoomControls {
         val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return
         if (ms < 500) return
         val frames = listOf(0.2, 0.5, 0.8).mapNotNull { f ->
-            r.getScaledFrameAtTime((ms * 1000 * f).toLong(), MediaMetadataRetriever.OPTION_CLOSEST, 96, 32)?.let { b ->
+            val atUs = (ms * 1000 * f).toLong()
+            val bmp = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                r.getScaledFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST, 96, 32)
+            } else {
+                r.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST)?.let { raw ->
+                    android.graphics.Bitmap.createScaledBitmap(raw, 96, 32, true).also { if (it !== raw) raw.recycle() }
+                }
+            }
+            bmp?.let { b ->
                 IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height); b.recycle() }
             }
         }

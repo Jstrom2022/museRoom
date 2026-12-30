@@ -2,6 +2,7 @@ package io.github.muserooms.phone
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.Build
 import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
@@ -34,7 +35,9 @@ internal class CallAudioSocket : CallPipe {
             socket.connect(LocalSocketAddress(NAME, LocalSocketAddress.Namespace.RESERVED))
             // Our voice goes only to the system's service.
             if (socket.peerCredentials.uid != Process.SYSTEM_UID) throw IOException("not the system's callaudio")
-            Os.fcntlInt(fd, OsConstants.F_SETFL, OsConstants.O_NONBLOCK)
+            if (Build.VERSION.SDK_INT >= 30) {
+                Os.fcntlInt(fd, OsConstants.F_SETFL, OsConstants.O_NONBLOCK)
+            }
         } catch (e: Exception) {
             close()
             throw e as? IOException ?: IOException(e)
