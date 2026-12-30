@@ -6,6 +6,8 @@ import android.content.Context
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import io.github.muserooms.muse.protocol.CommandFailure
 import io.github.muserooms.muse.protocol.JsonType
@@ -36,9 +38,16 @@ internal object MediaControls {
     /** Commands that only make sense with a queue: without a player they report no session rather than ask for access. */
     val queueCommands = setOf("media.queue", "media.play_item")
 
-    fun hasAccess(context: Context): Boolean =
-        context.getSystemService(NotificationManager::class.java)
-            ?.isNotificationListenerAccessGranted(ComponentName(context, MediaAccessService::class.java)) == true
+    fun hasAccess(context: Context): Boolean {
+        val component = ComponentName(context, MediaAccessService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            return context.getSystemService(NotificationManager::class.java)
+                ?.isNotificationListenerAccessGranted(component) == true
+        }
+        val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            ?: return false
+        return flat.split(':').any { ComponentName.unflattenFromString(it.trim()) == component }
+    }
 
     fun execute(context: Context, name: String, params: JSONObject = JSONObject()): JSONObject {
         val manager = context.getSystemService(MediaSessionManager::class.java)
