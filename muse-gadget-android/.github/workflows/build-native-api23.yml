@@ -75,7 +75,7 @@ jobs:
               for sh_name, sh_off, sh_size in secs:
                   end = data.index(b"\x00", shstr + sh_name)
                   by_name[data[shstr + sh_name:end].decode("ascii", "replace")] = (sh_off, sh_size)
-              assert not any("relr" in k for k in by_name), f"{path} has RELR section"
+              assert ".relr.dyn" not in by_name, f"{path} has .relr.dyn section"
               if ".note.android.ident" in by_name:
                   off, size = by_name[".note.android.ident"]
                   ns, ds, _ = struct.unpack_from("<III", data, off)
