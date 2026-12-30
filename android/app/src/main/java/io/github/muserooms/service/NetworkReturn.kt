@@ -51,7 +51,10 @@ internal class NetworkReturn(
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onLost(network: android.net.Network) = lost()
                 override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) =
-                    changed(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    changed(
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                            (Build.VERSION.SDK_INT < 24 && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)),
+                    )
             }
             if (Build.VERSION.SDK_INT >= 24) {
                 cm.registerDefaultNetworkCallback(cb)

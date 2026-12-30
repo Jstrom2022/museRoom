@@ -4,7 +4,9 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Build
 import io.github.muserooms.muse.protocol.VoiceCall
+import io.github.muserooms.muse.rtc.Pcm24To48
 import io.github.muserooms.service.CallVolume
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -177,6 +179,12 @@ object EarconPlayer {
         executor.execute {
             var track: AudioTrack? = null
             try {
+                val use48k = sampleRate == 24000 &&
+                    (Build.VERSION.SDK_INT < 29 ||
+                        AudioTrack.getMinBufferSize(24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) <= 0)
+                val data = if (use48k) Pcm24To48().feed(pcm) else pcm
+                val rate = if (use48k) 48000 else sampleRate
+                val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
@@ -188,17 +196,17 @@ object EarconPlayer {
                     .setAudioFormat(
                         AudioFormat.Builder()
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
+                            .setSampleRate(rate)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(pcm.size)
+                    .setBufferSizeInBytes(maxOf(data.size, minBuf.coerceAtLeast(data.size)))
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
-                track.write(pcm, 0, pcm.size)
+                track.write(data, 0, data.size)
                 track.setVolume(volume * CallVolume.chimeVolume())
                 track.play()
-                val durationMs = (pcm.size / 2L) * 1000L / sampleRate
+                val durationMs = (data.size / 2L) * 1000L / rate
                 Thread.sleep(durationMs + 90L)
             } catch (_: Exception) {
             } finally {

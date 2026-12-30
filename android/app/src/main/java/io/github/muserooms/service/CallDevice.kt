@@ -85,7 +85,7 @@ internal class AndroidCallDevice(private val context: () -> Context?) : CallDevi
     }
 
     // Muse's voice on its own stream, so the music can go down while it talks.
-    override fun openSpeaker() = AndroidPcm24kTrack(usage = VoiceOutput.usage).let { CallDevice.Speaker(it, it) }
+    override fun openSpeaker() = AndroidPcm24kTrack.openWithFallback(usage = VoiceOutput.usage).let { CallDevice.Speaker(it, it) }
 
     private companion object {
         const val WAKE_CHIME_MUTE_MS = 340L

@@ -38,7 +38,7 @@ internal object CompatWindow {
             return Api30.areSystemBarsVisible(rootView)
         }
         @Suppress("DEPRECATION")
-        val flags = rootView.systemUiVisibility
+        val flags = rootView.windowSystemUiVisibility
         val hidden = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
         return (flags and hidden) != hidden
     }

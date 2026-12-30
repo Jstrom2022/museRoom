@@ -157,6 +157,7 @@ internal class AudioCaptureLoop(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Audio capture loop restarting after error: ${e.message}")
+            captureRate = null
             _state.update { it.copy(wakeListeningActive = false) }
             delay(1500L)
         } finally {
@@ -172,9 +173,9 @@ internal class AudioCaptureLoop(
         }
     }
 
-    private fun deviceRate(): Int = captureRate ?: AndroidMic24kCapture.captureRateFor(AndroidMic24kCapture.nativeInputRate()).also {
-        // Open the microphone at the rate it really runs at, so Android does not resample
-        // it by linear interpolation, which costs the wake word detector part of its score.
+    private fun deviceRate(): Int = captureRate ?: AndroidMic24kCapture.bestInputRate().also {
+        // Open the microphone at a rate the Audio HAL natively supports so Android 6.0 devices
+        // without 24 kHz capture (and newer devices with native 16/48 kHz mics) work reliably.
         captureRate = it
         Log.i(TAG, "Microphone opened at $it Hz")
     }

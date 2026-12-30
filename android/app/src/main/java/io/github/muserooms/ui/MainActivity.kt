@@ -987,9 +987,9 @@ class MainActivity : Activity() {
         room = RoomView(this, geo).apply {
             setOnClickListener {
                 val st = MuseRoomsRuntime.state.value
-                if (st.effectiveStage == ScreenStage.STANDBY && st.errorSeverity == ErrorSeverity.NONE &&
+                if (st.effectiveStage == ScreenStage.STANDBY && st.errorSeverity != ErrorSeverity.AUTH_REQUIRED &&
                     !st.hardwareMicMuted) {
-                    MuseRoomsRuntime.startVoiceCall()
+                    if (!st.hasMicPermission) requestRuntimePermissionsIfNeeded() else MuseRoomsRuntime.startVoiceCall()
                 }
                 if (st.effectiveStage == ScreenStage.STANDBY && st.hardwareMicMuted) flashMicHint()
             }
@@ -1402,7 +1402,8 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setOnClickListener {
                 val st = MuseRoomsRuntime.state.value
-                if (st.effectiveStage == ScreenStage.STANDBY && st.errorSeverity == ErrorSeverity.NONE && !st.hardwareMicMuted) {
+                if (st.effectiveStage == ScreenStage.STANDBY && st.errorSeverity != ErrorSeverity.AUTH_REQUIRED && !st.hardwareMicMuted) {
+                    if (!st.hasMicPermission) { requestRuntimePermissionsIfNeeded(); return@setOnClickListener }
                     val wasOpen = opening.open
                     val wasFromTalk = callFromTalkMs
                     opening.open = true // straight to the captions, as after a tap in a call
@@ -2121,7 +2122,9 @@ class MainActivity : Activity() {
             // Words only when Wi-Fi has stayed away a good while.
             outage -> getString(
                 if (st.errorMessage == getString(R.string.error_wifi_disconnected)) R.string.standby_no_wifi else R.string.standby_no_link)
-            // A link problem makes hasAvatar false; tapping would only reconnect, so say nothing yet.
+            // Show actionable call/mic warnings instead of leaving the standby screen blank and silent.
+            st.errorSeverity == ErrorSeverity.NETWORK_WARNING && st.errorMessage.isNotEmpty() &&
+                st.errorMessage != getString(R.string.error_wifi_disconnected) -> st.errorMessage
             st.errorSeverity != ErrorSeverity.NONE -> ""
             // Right after pairing: Muse's avatar is on its way. Both hints step aside for the talk card.
             room.waiting && !talkLook -> getString(R.string.standby_avatar_loading)
@@ -2169,6 +2172,8 @@ class MainActivity : Activity() {
                 // The settings, where the wake word is chosen.
                 wakeShown -> openSettings { settings.showWakeWord() }
                 st.errorSeverity == ErrorSeverity.AUTH_REQUIRED -> MuseRoomsRuntime.openSetupStep(2)
+                st.errorSeverity == ErrorSeverity.NETWORK_WARNING && !st.hasMicPermission -> requestRuntimePermissionsIfNeeded()
+                st.errorSeverity == ErrorSeverity.NETWORK_WARNING && st.linkConnected -> MuseRoomsRuntime.startVoiceCall()
                 outage || st.errorSeverity == ErrorSeverity.NETWORK_WARNING -> MuseRoomsRuntime.reconnectNow()
                 // Refused while the device is away; the refusal flashes the edge red.
                 phoneAway -> MuseRoomsRuntime.startVoiceCall()

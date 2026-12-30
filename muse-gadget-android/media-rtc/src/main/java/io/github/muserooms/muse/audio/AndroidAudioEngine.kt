@@ -116,6 +116,7 @@ class AndroidPcm24kTrack(
     private var released = false
     private val requestedCapacity = FRAME * queueFrames
     private val minBuf = AudioTrack.getMinBufferSize(deviceRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        .also { if (it <= 0) throw IOException("Unsupported AudioTrack rate $deviceRate Hz ($it)") }
     private val resolvedUsage: Int =
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && usage == AudioAttributes.USAGE_ASSISTANT) {
             AudioAttributes.USAGE_MEDIA
@@ -131,6 +132,10 @@ class AndroidPcm24kTrack(
         .setTransferMode(AudioTrack.MODE_STREAM)
         .build()
         .apply {
+            if (state != AudioTrack.STATE_INITIALIZED) {
+                release()
+                throw IOException("AudioTrack initialization failed ($deviceRate Hz)")
+            }
             try { play() } catch (e: Exception) { release(); throw e }
         }
 
@@ -191,6 +196,36 @@ class AndroidPcm24kTrack(
             track.stop()
         } finally {
             track.release()
+        }
+    }
+
+    companion object {
+        /**
+         * Opens a 24 kHz PCM sink, falling back across supported hardware rates (48 kHz / 24 kHz)
+         * and media usage on older Android 6.0–9.0 devices whose Audio HAL rejects 24 kHz tracks.
+         */
+        fun openWithFallback(
+            usage: Int = AudioAttributes.USAGE_ASSISTANT,
+            preferredRate: Int = if (Build.VERSION.SDK_INT < 29) 48000 else 24000,
+        ): AndroidPcm24kTrack {
+            val altRate = if (preferredRate == 48000) 24000 else 48000
+            val attempts = buildList {
+                add(preferredRate to usage)
+                add(altRate to usage)
+                if (usage != AudioAttributes.USAGE_MEDIA) {
+                    add(48000 to AudioAttributes.USAGE_MEDIA)
+                    add(24000 to AudioAttributes.USAGE_MEDIA)
+                }
+            }
+            var last: Throwable? = null
+            for ((rate, attrUsage) in attempts) {
+                try {
+                    return AndroidPcm24kTrack(deviceRate = rate, usage = attrUsage)
+                } catch (e: Exception) {
+                    last = e
+                }
+            }
+            throw IOException("AudioTrack unavailable (${last?.message ?: "unsupported"})", last)
         }
     }
 }
@@ -260,17 +295,7 @@ class AndroidMic24kCapture(
     private val readBytes = FRAME * deviceRate / 24000
     private val decimator = if (deviceRate == 48000) Pcm48To24() else null
     private val upsampler = if (deviceRate == 16000) Pcm16To24() else null
-    private val minBuf = AudioRecord.getMinBufferSize(deviceRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-    @SuppressLint("MissingPermission")
-    private val record = AudioRecord(
-        MediaRecorder.AudioSource.VOICE_RECOGNITION, deviceRate, AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, QUEUE * deviceRate / 24000),
-    ).apply {
-        if (state != AudioRecord.STATE_INITIALIZED) {
-            release()
-            throw IOException("AudioRecord initialization failed")
-        }
-    }
+    private val record = openRecord(deviceRate)
     private var started = false
     private var closed = false
 
@@ -299,6 +324,43 @@ class AndroidMic24kCapture(
     }
 
     companion object {
+        @SuppressLint("MissingPermission")
+        internal fun openRecord(deviceRate: Int): AudioRecord {
+            val minBuf = AudioRecord.getMinBufferSize(
+                deviceRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) throw IOException("Unsupported AudioRecord rate $deviceRate Hz ($minBuf)")
+            val bufSize = maxOf(minBuf, QUEUE * deviceRate / 24000)
+            for (source in intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)) {
+                val rec = runCatching {
+                    AudioRecord(source, deviceRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
+                }.getOrNull() ?: continue
+                if (rec.state == AudioRecord.STATE_INITIALIZED) return rec
+                runCatching { rec.release() }
+            }
+            throw IOException("AudioRecord initialization failed ($deviceRate Hz)")
+        }
+
+        /**
+         * Probes the best working capture rate on this device: uses [nativeInputRate] on API 29+,
+         * and tests standard Android 6.0–9.0 rates (48 kHz -> 16 kHz -> 24 kHz) on older devices
+         * where 24 kHz AudioRecord is commonly unsupported.
+         */
+        @SuppressLint("MissingPermission")
+        fun bestInputRate(): Int {
+            nativeInputRate()?.let { return captureRateFor(it) }
+            for (rate in intArrayOf(48000, 16000, 24000)) {
+                val probe = runCatching { openRecord(rate) }.getOrNull()
+                if (probe != null) {
+                    runCatching { probe.release() }
+                    return rate
+                }
+            }
+            return 16000
+        }
+
         /**
          * The rate the device's microphone runs at for this capture, read from Android's recording
          * configuration (API 29+) by opening it for a moment. Null when it cannot be told. Call it
