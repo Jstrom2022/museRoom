@@ -70,7 +70,7 @@ internal class ClipPlayer(private val events: Events) : WatchedClip {
             mp.setOnPreparedListener {
                 if (it !== player) return@setOnPreparedListener
                 LoopCarry.into(from, it.duration)?.let { ms ->
-                    if (Build.VERSION.SDK_INT >= 26) it.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST) else it.seekTo(ms)
+                    if (Build.VERSION.SDK_INT >= 26) it.seekTo(ms, MediaPlayer.SEEK_CLOSEST) else it.seekTo(ms.toInt())
                 }
                 it.start()
                 started = true
